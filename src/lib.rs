@@ -10,6 +10,7 @@ pub mod log;
 pub mod mnf;
 #[cfg(feature = "native")]
 pub mod oodle;
+pub mod patch_files;
 pub mod riff;
 pub mod subfile;
 pub mod util;
