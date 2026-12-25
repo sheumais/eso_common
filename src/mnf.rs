@@ -2,8 +2,7 @@
 //! and exports the sub-files stored in the numbered `.dat` archives.
 //!
 //! The block reader ([`crate::block`]) and the sub-file data/index parsers ([`crate::subfile`]) are
-//! ported.  Still missing because the original sources were not supplied: the ww2ogg RIFF->OGG
-//! conversion.  Assumed header constants are marked `TODO verify`.
+//! ported, as is the ww2ogg RIFF->OGG conversion ([`crate::ww2ogg`]).  Assumed header constants are marked `TODO verify`.
 //!
 //! Differences from the C++:
 //! * The file table is never copied; sorting works on index vectors and `MnfFileEntry` is `Copy`.
@@ -89,7 +88,8 @@ pub struct MnfExportOptions {
     pub mnf_end_index: i32,
     pub archive_index: i32,
     pub begin_archive_index: i32,
-    pub mnf_file_indices: Vec<u32>,
+    /// Values up to `u32::MAX` are true file indices; larger ones are full ids, `unknown1 << 32 | file_index`.
+    pub mnf_file_indices: Vec<u64>,
 
     pub convert_dds: bool,
     pub skip_sub_files: bool,
@@ -1041,11 +1041,13 @@ impl MnfFile {
         }
     }
 
-    /// TODO: needs a port of ww2ogg (`Wwise_RIFF_Vorbis`, src/wwriff.h) and `packed_codebooks_aoTuV_603.bin`
-    /// (expected next to the executable: see `ww2ogg_packed_bin_filename`).
-    pub fn convert_riff_file_to_ogg(&self, _e: &MnfFileEntry, output_filename: &str, _info: &DatSubFileInfo) -> Result<()> {
-        Err(eso_error!("Error: RIFF->OGG conversion (ww2ogg) is not implemented yet; not converting '{}' (codebook file: '{}')!",
-            output_filename, self.ww2ogg_packed_bin_filename))
+    /// Wwise Vorbis RIFF -> `<output_filename>.ogg` (see [`crate::ww2ogg`]).  Uses
+    /// `packed_codebooks_aoTuV_603.bin` next to the executable if present, otherwise the embedded copy.
+    pub fn convert_riff_file_to_ogg(&self, _e: &MnfFileEntry, output_filename: &str, info: &DatSubFileInfo) -> Result<()> {
+        let codebooks = crate::ww2ogg::load_codebooks(&self.ww2ogg_packed_bin_filename);
+        let ogg = crate::ww2ogg::riff_to_ogg(info.file_bytes(), &codebooks, &Default::default())
+            .map_err(|e| eso_error!("Error: RIFF->OGG conversion failed for '{}': {}", output_filename, e))?;
+        Self::write_file(&format!("{}.ogg", output_filename), &ogg)
     }
 
     /// Port of the in-class WAV conversion.  NOTE: the growth of the file (+4 bytes, RIFF size +4)
@@ -1099,23 +1101,35 @@ impl MnfFile {
         self.save_sub_file(&self.file_table[i], &opts.output_path, opts.convert_dds, None, &SaveSubFileOptions::from_export(opts))
     }
 
-    /// Exports several files by (true) file index. The MNF and ZOSFT are already loaded once by `export`;
+    /// Table positions of the files `id` names: a true file index, or a full 64-bit id (see
+    /// [`MnfExportOptions::mnf_file_indices`]), which more than one entry may carry.
+    fn find_by_id(&self, id: u64) -> Vec<usize> {
+        match u32::try_from(id) {
+            Ok(index) => self.index_map.get(&index).copied().into_iter().collect(),
+            Err(_) => {
+                let (unknown1, file_index) = ((id >> 32) as u32, id as u32);
+                let table = self.file_table.iter().enumerate();
+                table.filter(|(_, e)| e.unknown1 == unknown1 && e.file_index == file_index).map(|(i, _)| i).collect()
+            }
+        }
+    }
+
+    /// Exports several files by (true) file index or full id. The MNF and ZOSFT are already loaded once by `export`;
     /// the files are read in archive/offset order, reusing one open DAT handle per archive.
-    pub fn save_sub_files_by_index(&self, indices: &[u32], opts: &MnfExportOptions) -> Result<()> {
+    pub fn save_sub_files_by_index(&self, indices: &[u64], opts: &MnfExportOptions) -> Result<()> {
         let start_time = get_timer_ms();
         let mut seen = std::collections::HashSet::new();
-        let mut found: Vec<(u32, usize)> = Vec::with_capacity(indices.len());
+        let mut found: Vec<(u64, usize)> = Vec::with_capacity(indices.len());
         let mut missing = 0usize;
 
         for &idx in indices {
             if !seen.insert(idx) { continue; }
-            match self.index_map.get(&idx) {
-                Some(&i) => found.push((idx, i)),
-                None => {
-                    missing += 1;
-                    print_error!("Failed to find the file with index {} (0x{:08X}) in MNF file!", idx, idx);
-                }
+            let matches = self.find_by_id(idx);
+            if matches.is_empty() {
+                missing += 1;
+                print_error!("Failed to find the file with index {} (0x{:08X}) in MNF file!", idx, idx);
             }
+            found.extend(matches.into_iter().map(|i| (idx, i)));
         }
 
         found.sort_by_key(|&(_, i)| (self.file_table[i].archive_index, self.file_table[i].offset));
@@ -1321,6 +1335,15 @@ mod tests {
             ],
         );
         m
+    }
+
+    #[test]
+    fn finds_by_true_index_or_full_id() {
+        let mut m = mnf_with_blocks(2);
+        m.create_file_table().unwrap();
+        assert_eq!(m.find_by_id(23), [1]);
+        assert_eq!(m.find_by_id(1 << 32 | 22), [1]);
+        assert!(m.find_by_id(2 << 32 | 22).is_empty());
     }
 
     #[test]

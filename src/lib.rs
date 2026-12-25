@@ -15,6 +15,7 @@ pub mod riff;
 pub mod subfile;
 pub mod util;
 pub mod zosft;
+pub mod ww2ogg;
 
 use std::io::{self, Read, Seek, SeekFrom};
 use serde::ser::SerializeSeq;
