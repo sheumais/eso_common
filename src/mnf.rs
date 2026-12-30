@@ -34,6 +34,7 @@ pub const MNF_BLOCK3_RECORDSIZE: usize = 20; // inferred
 /// `MNF_ESOZOSFT_HASH` / `MNF_GAMEZOSFT_HASH` live in the unsupplied header; the explicit hashes below still work.
 pub const MNF_ESOZOSFT_HASH: Option<u32> = None; // TODO fill in from EsoMnfFile.h
 pub const MNF_GAMEZOSFT_HASH: Option<u32> = None; // TODO fill in from EsoMnfFile.h
+const MNF_UNKNOWN1_FLAG: u32 = 0x8000_0000;
 
 #[derive(Debug, Clone)]
 pub struct MnfHeader {
@@ -380,6 +381,9 @@ impl MnfFile {
             for h in MNF_GAMEZOSFT_HASH.into_iter().chain([0xF969_BEE8, 0xA16B_BD50, 0x3001_A8A2]) {
                 if let Some(&i) = self.hash_map.get(&h) { return Some(i); }
             }
+            // Flagged manifests: the ZOSFT still has file index 0, but its true index is no longer 0.
+            let flagged = |e: &MnfFileEntry| e.file_index == 0 && e.unknown1 & MNF_UNKNOWN1_FLAG != 0;
+            if let Some(i) = self.file_table.iter().position(flagged) { return Some(i); }
         }
         None
     }
@@ -419,7 +423,7 @@ impl MnfFile {
         let result = self.load_zosft_entry(entry, &mut zosft);
         self.zosft_file = zosft;
 
-        result.map_err(|_| eso_error!("Failed to load the ZOSFT data from MNF file data!\nFiles will be exported but without any filenames set."))
+        result.map_err(|e| eso_error!("Failed to load the ZOSFT data from MNF file data ({})!\nFiles will be exported but without any filenames set.", e))
     }
 
     fn load_zosft_entry(&mut self, entry_index: usize, zosft: &mut ZosftFile) -> Result<()> {
@@ -454,7 +458,11 @@ impl MnfFile {
         print_log!("Looking up all MNF entries in given ZOSFT file...");
 
         for e in &mut self.file_table {
-            if let Some(zi) = zosft.lookup_index(e.true_index()) {
+            // Fall back to the plain file index when only the flag keeps it from matching.
+            let found_index = zosft.lookup_index(e.true_index()).or_else(|| {
+                (e.unknown1 == MNF_UNKNOWN1_FLAG).then(|| zosft.lookup_index(e.file_index)).flatten()
+            });
+            if let Some(zi) = found_index {
                 zosft.file_table[zi].user_data += 1;
                 e.zosft_index = Some(zi);
                 found += 1;
