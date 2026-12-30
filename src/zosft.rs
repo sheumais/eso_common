@@ -242,10 +242,34 @@ impl ZosftFile {
     }
 
     fn read_block_data(&mut self, file: &mut dyn BaseFile) -> Result<()> {
-        for b in &mut self.blocks {
-            b.read(file, true)?;
+        for i in 0..ZOSFT_BLOCK_COUNT {
+            // Newer ZOSFTs end with a third block that is only a header, with no data sections.
+            // The file table does not use that block, so it is skipped.
+            if i == 2 && Self::skip_header_only_block(file)? {
+                break;
+            }
+            self.blocks[i].read(file, true)?;
         }
         Ok(())
+    }
+
+    /// Whether the block here is a bare header: the file data size, the names and the footer
+    /// then account for exactly the rest of the file. Leaves the position after the header if so,
+    /// and unchanged if not.
+    fn skip_header_only_block(file: &mut dyn BaseFile) -> Result<bool> {
+        const HEADER_SIZE: u64 = 18; // u16 block id and four u32 fields
+        let start = file.tell();
+        let size = file.size();
+        if start + HEADER_SIZE + 4 > size {
+            return Ok(false);
+        }
+        let block_id = file.read_u16(true)?;
+        file.seek_to(start + HEADER_SIZE)?;
+        let names_size = file.read_u32(true)? as u64;
+        let end = start + HEADER_SIZE + 4 + names_size + ZOSFT_FOOTER_MAGICSIZE as u64;
+        let header_only = block_id == 3 && end == size;
+        file.seek_to(if header_only { start + HEADER_SIZE } else { start })?;
+        Ok(header_only)
     }
 
     fn read_file_data(&mut self, file: &mut dyn BaseFile) -> Result<()> {

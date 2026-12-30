@@ -34,6 +34,7 @@ pub const MNF_BLOCK3_RECORDSIZE: usize = 20; // inferred
 /// `MNF_ESOZOSFT_HASH` / `MNF_GAMEZOSFT_HASH` live in the unsupplied header; the explicit hashes below still work.
 pub const MNF_ESOZOSFT_HASH: Option<u32> = None; // TODO fill in from EsoMnfFile.h
 pub const MNF_GAMEZOSFT_HASH: Option<u32> = None; // TODO fill in from EsoMnfFile.h
+/// Set in `unknown1` by newer manifests (seen in the PTS game.mnf); it is not part of the file index.
 const MNF_UNKNOWN1_FLAG: u32 = 0x8000_0000;
 
 #[derive(Debug, Clone)]
@@ -436,6 +437,11 @@ impl MnfFile {
         let mut file = MemoryFile::from_vec(info.file_bytes().to_vec());
         if let Err(e) = zosft.load(&mut file) {
             print_log!("Failed to load ZOSFT sub-file identified by hash 0x{:08X}!", entry.hash);
+            // Keep the unpacked bytes so that a format change can be examined.
+            let dump = std::env::temp_dir().join("esoland_zosft_failed.bin");
+            if std::fs::write(&dump, info.file_bytes()).is_ok() {
+                eprintln!("The unpacked ZOSFT was saved to '{}'.", dump.display());
+            }
             return Err(e);
         }
 
